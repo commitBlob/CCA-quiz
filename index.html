@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>CCA Foundations Practice Quiz</title>
+<script src="analytics.js"></script>
 <script src="questions.js"></script>
 <style>
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -227,6 +228,24 @@
   .result-explanation { font-size: 13px; color: var(--text-dim); line-height: 1.6; }
   .results-actions { margin-top: 24px; display: flex; gap: 10px; flex-wrap: wrap; }
   .results-load-more { text-align: center; padding: 16px 0; }
+
+  /* Analytics consent */
+  #consent {
+    position: fixed; bottom: 0; left: 0; right: 0; z-index: 100;
+    background: var(--surface); border-top: 1px solid var(--accent);
+    padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px;
+    font-size: 13px; color: var(--text-dim);
+  }
+  #consent.hidden { display: none; }
+  #consent p { flex: 1 1 320px; }
+  #consent button {
+    background: none; border: 1px solid var(--accent); color: var(--text);
+    padding: 6px 14px; border-radius: 4px; cursor: pointer; font-size: 13px;
+  }
+  #consent button:focus-visible, .consent-link:focus-visible { outline: 2px solid var(--yellow); outline-offset: 3px; }
+  body.has-consent #app { padding-bottom: 140px; }
+  .site-foot { text-align: center; padding: 0 16px 24px; }
+  .consent-link { background: none; border: none; cursor: pointer; font-size: 12px; color: var(--text-dim); text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -237,6 +256,14 @@
 </div>
 
 <div id="app"></div>
+
+<footer class="site-foot"><button class="consent-link" data-consent="settings">Cookie settings</button></footer>
+
+<div id="consent" class="hidden" role="region" aria-label="Analytics consent">
+  <p>Allow Google Analytics cookies? They help measure how the quiz is used. No ads, no personal data sold.</p>
+  <button data-consent="granted">Accept</button>
+  <button data-consent="denied">Reject</button>
+</div>
 
 <script>
 const STORAGE_KEY = 'ccaf_quiz_state';
@@ -272,6 +299,23 @@ function saveState() {
 function clearState() {
   localStorage.removeItem(STORAGE_KEY);
   state = null;
+}
+
+// --- Analytics (funnel) ---
+const track = (name, params) => Analytics.track(name, params);
+function progress(s) {
+  return { mode: s.mode, index: s.currentIndex, answered: Object.keys(s.answers).length, total: s.questionIds.length };
+}
+function trackScreen() {
+  if (!state) return;
+  if (state.screen === 'question') track('question_view', progress(state));
+  else if (state.screen === 'summary') track('summary_view', progress(state));
+}
+function trackAbandon(s, via) {
+  if (s && s.screen !== 'start' && s.screen !== 'results') {
+    track('quiz_abandon', { ...progress(s), screen: s.screen, via, duration_sec: Analytics.timer.seconds() });
+  }
+  Analytics.timer.clear();
 }
 
 // --- Fisher-Yates shuffle ---
@@ -364,10 +408,13 @@ function selectMode(mode) {
 
 function resumeQuiz() {
   state = loadState();
+  track('quiz_resume', { ...progress(state), screen: state.screen });
   render();
+  trackScreen();
 }
 
 function newQuiz() {
+  trackAbandon(loadState(), 'new_quiz');
   clearState();
   render();
 }
@@ -386,7 +433,10 @@ function startQuiz() {
     resultsOffset: 0,
   };
   saveState();
+  Analytics.timer.start();
+  track('quiz_start', { mode: state.mode, total: QUIZ_SIZE });
   render();
+  trackScreen();
 }
 
 // --- Question screen ---
@@ -490,6 +540,7 @@ function nextQuestion() {
     saveState();
     render();
   }
+  trackScreen();
 }
 
 function prevQuestion() {
@@ -497,6 +548,7 @@ function prevQuestion() {
     state.currentIndex--;
     saveState();
     render();
+    trackScreen();
   }
 }
 
@@ -513,6 +565,8 @@ function loadMore() {
 
 function confirmReset() {
   if (confirm('Reset quiz? All progress will be lost.')) {
+    if (state && state.screen === 'results') track('quiz_restart', { mode: state.mode });
+    else trackAbandon(state, 'reset');
     clearState();
     selectedMode = 'immediate';
     render();
@@ -558,6 +612,7 @@ function goToQuestion(idx) {
   state.currentIndex = idx;
   saveState();
   render();
+  trackScreen();
 }
 
 function submitAll() {
@@ -565,6 +620,11 @@ function submitAll() {
   state.submitted = true;
   state.resultsOffset = 0;
   saveState();
+  const score = state.questionIds.filter(id => state.answers[id] === getQuestion(id).correctAnswer).length;
+  const total = state.questionIds.length;
+  track('quiz_complete', { mode: state.mode, score, total, percent: Math.round(score / total * 100),
+    answered: Object.keys(state.answers).length, duration_sec: Analytics.timer.seconds() });
+  Analytics.timer.clear();
   render();
 }
 
